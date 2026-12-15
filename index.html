@@ -248,7 +248,16 @@ window.MDL=(function(){
  let ensP=null;
  function ensureThree(){if(hasThree()&&THREE.DRACOLoader)return Promise.resolve(true);if(ensP)return ensP;const ok=[()=>!!window.THREE,()=>!!(window.THREE&&THREE.GLTFLoader),()=>!!(window.THREE&&THREE.DRACOLoader)];
   ensP=(async()=>{for(let n=0;n<3;n++){if(ok[n]())continue;for(const u of THREE_CDN[n]){try{await loadScript(u)}catch(_){}if(ok[n]())break}}return hasThree()})();return ensP}
- function matFix(root){root.traverse(o=>{if(!o.isMesh)return;const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{if(!m)return;if(m.metalness!=null&&m.metalness>.15)m.metalness=.15;if(m.roughness!=null&&m.roughness<.7)m.roughness=.7;if(m.transmission)m.transmission=0;if(m.envMap)m.envMap=null;m.needsUpdate=true})})}
+ /* WebGLRenderer(r128) 'isGLBufferAttribute' null 오류 차단: 인터리브 속성 → 일반 BufferAttribute, null/빈 속성 제거, 위치 없는 메쉬·점·선 숨김 */
+ function geoFix(root){const T=THREE,NM={Uint8Array:255,Uint16Array:65535,Int8Array:127,Int16Array:32767,Uint32Array:4294967295,Int32Array:2147483647};
+  root.traverse(m=>{if(!m.isMesh||!m.geometry){if(m.isPoints||m.isLine||m.isLineSegments||m.isLineLoop||m.isSprite)m.visible=false;return}
+   const g=m.geometry,A=g.attributes||{};if(!A.position||!A.position.count){m.visible=false;return}
+   Object.keys(A).forEach(k=>{const a=A[k];if(a==null||!a.count||!a.itemSize){if(g.deleteAttribute)g.deleteAttribute(k);else delete A[k];return}
+    if(a.isInterleavedBufferAttribute){const n=a.count,s=a.itemSize,arr=new Float32Array(n*s),src=a.data&&a.data.array,dv=a.normalized&&src?(NM[src.constructor.name]||1):1,st=a.data.stride,of=a.offset;for(let i=0;i<n;i++)for(let c=0;c<s;c++)arr[i*s+c]=src[i*st+of+c]/dv;g.setAttribute(k,new T.BufferAttribute(arr,s,false))}});
+   if(g.morphAttributes)Object.keys(g.morphAttributes).forEach(k=>{const L=(g.morphAttributes[k]||[]).filter(a=>a&&!a.isInterleavedBufferAttribute);if(L.length)g.morphAttributes[k]=L;else delete g.morphAttributes[k]});
+   if(g.index&&!g.index.count)g.setIndex(null);if(!g.attributes.normal){try{g.computeVertexNormals()}catch(_){}}
+   const ms=Array.isArray(m.material)?m.material:[m.material];if(ms.some(q=>!q))m.material=Array.isArray(m.material)?ms.map(q=>q||new T.MeshStandardMaterial({color:0x9aa0a6})):new T.MeshStandardMaterial({color:0x9aa0a6})})}
+ function matFix(root){root.traverse(o=>{if(!o.isMesh)return;const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{if(!m)return;if(m.metalness!=null&&m.metalness>.2)m.metalness=.2;if(m.roughness!=null&&m.roughness<.65)m.roughness=.65;if(m.transmission)m.transmission=0;if(m.envMap)m.envMap=null;m.needsUpdate=true})})}
  /* Three.js 파싱: Draco 디코더 경로를 차례로 시도 → 모두 실패하면 Draco 없이 일반 GLTFLoader로 재시도 (각 단계 25초 제한) */
  function thParse(buf,e){return new Promise((res,rej)=>{const errs=[],DP=THREE.DRACOLoader?DRACO_PATHS:[];
   const tryD=k=>{let done=0,dl=null;const ld=new THREE.GLTFLoader();if(k<DP.length){dl=new THREE.DRACOLoader();dl.setDecoderPath(DP[k]);ld.setDRACOLoader(dl);e.step='Draco 디코딩 ('+hostOf(DP[k])+')'}else e.step='일반 GLTFLoader 재시도';
@@ -260,9 +269,9 @@ window.MDL=(function(){
    return await r.arrayBuffer()}catch(er){last=new Error('네트워크 오류: '+emsg(er)+' ('+u+')')}}throw last||new Error('경로 없음')}
  function loadK(n,P,o){o=o||{};const e=ST[n]={st:'load',step:'대기',t0:Date.now()};
   (async()=>{const buf=await fetchBuf(P,e);const flip=!!o.flip;e.step='Three.js 준비';if(!hasThree())await ensureThree();
-   if(hasThree()){const g=await thParse(buf,e);if(o.matFix)matFix(g.scene);const z=thNorm(g.scene,flip);e.obj=z.obj;e.H=z.H;e.mode='three'}
+   if(hasThree()){const g=await thParse(buf,e);e.step='지오메트리 정리';geoFix(g.scene);if(o.matFix)matFix(g.scene);const z=thNorm(g.scene,flip);e.obj=z.obj;e.H=z.H;e.mode='three'}
    else{e.step='자체 파서';let t;try{t=await parseGLB(buf)}catch(er){throw new Error('Three.js 로드 실패(CDN 차단) · '+emsg(er))}const z=normTris(t,flip);e.full=prep(z.tris);e.F=prep(decimate(z.tris,46));e.H=z.H;e.mode='sw'}
-   e.step='스프라이트 굽기';e.spr=bake(e,o.len);e.st='ok';e.step='완료'})().catch(err=>{e.st='none';e.err=emsg(err);try{console.warn('[MDL] '+n+' 로드 실패 → 기존 그래픽 폴백:',e.err)}catch(_){}})}
+   e.step='스프라이트 굽기';try{e.spr=bake(e,o.len)}catch(er){throw new Error('3D 렌더(굽기) 오류: '+emsg(er))}e.st='ok';e.step='완료'})().catch(err=>{e.st='none';e.err=emsg(err);try{console.warn('[MDL] '+n+' 로드 실패 → 기존 그래픽 폴백:',e.err)}catch(_){}})}
  function getK(n,P,o){const e=ST[n];if(!e){loadK(n,P,o);return null}return e.st=='ok'?e:null}
  function get(n){const e=ST[n];if(!e){load(n);return null}return e.st=='ok'?e:null}
  /* 지도: 진행 각도(타일 좌표 벡터 di,dj)에 맞는 스프라이트 → 화면 (WP 기준 앵커) */
@@ -780,7 +789,7 @@ function gCol(fi,fj,jt){const u=fi-.5,v=fj-.5,i0=Math.floor(u),j0=Math.floor(v),
  P4.forEach(([ii,jj],q)=>{ii=Math.max(0,Math.min(N-1,ii));jj=Math.max(0,Math.min(N-1,jj));const k=jj*N+ii;r+=GF.C[k*3]*w[q];g+=GF.C[k*3+1]*w[q];b+=GF.C[k*3+2]*w[q];vv+=GF.V[k]*w[q]});const f=1+jt;return[r*f,g*f,b*f,vv]}
 const rgbS=c=>'rgb('+Math.min(255,c[0]|0)+','+Math.min(255,c[1]|0)+','+Math.min(255,c[2]|0)+')';
 /* ===== 심시티풍 주간 지형: 2톤 체커 잔디 · 콘크리트 공단 · 보도 · 건물 패드 (SIMC=0 이면 기존 화풍) ===== */
-const SIMC=1,SIMK={g1:'#5ea343',g2:'#67ad4b',grid:'rgba(28,62,18,.20)',ind1:'#c6c8c3',ind2:'#bfc1bc',walk:'#d2d4cf',walkE:'rgba(120,124,118,.55)',asph:'#3b424c',out:'#4f9a3a',pad:'#d6d8d4',padE:'#9da19b'};
+const SIMC=1,SIMK={g1:'#5ea343',g2:'#67ad4b',grid:'rgba(28,62,18,.20)',ind1:'#c6c8c3',ind2:'#bfc1bc',walk:'#d2d4cf',walkE:'rgba(120,124,118,.55)',asph:'#2a2f36',out:'#4f9a3a',pad:'#d6d8d4',padE:'#9da19b'};
 function simTile(i,j,t){const z=cam.z,c=[P(i,j),P(i+1,j),P(i+1,j+1),P(i,j+1)],od=(i+j)&1,ind=t=='ind',v=(hs(i*7.31+j*3.17)-.5)*.05,col=ind?(od?SIMK.ind1:SIMK.ind2):(od?SIMK.g1:SIMK.g2),fc=shadeHex(col,v);poly(c,fc);x.strokeStyle=fc;x.lineWidth=.8;x.beginPath();c.forEach((q,k)=>k?x.lineTo(q[0],q[1]):x.moveTo(q[0],q[1]));x.closePath();x.stroke();
  if(z>=.4){x.strokeStyle=ind?'rgba(90,92,88,.22)':SIMK.grid;x.lineWidth=Math.max(.5,.7*z);x.beginPath();x.moveTo(c[3][0],c[3][1]);x.lineTo(c[0][0],c[0][1]);x.lineTo(c[1][0],c[1][1]);x.stroke()}
  if(!ind&&z>=.6&&hs(i*12.7+j*31.3)>.8){const q=WP(i+.3+hs(i+j)*.4,j+.3+hs(i*3+j)*.4);x.strokeStyle='rgba(40,90,30,.55)';x.lineWidth=1*z;x.beginPath();for(let k=-1;k<=1;k++){x.moveTo(q[0]+k*2*z,q[1]);x.lineTo(q[0]+k*3*z,q[1]-4*z)}x.stroke()}}
@@ -904,18 +913,18 @@ const cityDist=(i,j)=>i<0||j<0||i>=N||j>=N?20:CD[j*N+i];
 const dealerMult=(i,j)=>1.5-.8*Math.max(0,Math.min(1,(cityDist(i,j)-1)/11));
 const supF=t=>1-.1*Math.min(3,(G.cnt&&G.cnt['sup'+t])||0);
 const ZN={city:'🏘 주거 단지',ind:'🏭 산업단지',gen:'🟩 일반 부지'};
-function zoneInfo(k,i,j){const t=tt(i,j),z=zoneOf(i,j),fx=[],U0=G.ci===0,uu=U0?uzn(i,j):-1;let bad='';const ZNm=U0?(ULZN[uu]||ZN[z]):ZN[z];if(U0&&k!='road'&&!(B[j]&&B[j][i])){if(uu==1||uu==2||uu==3)bad='동해 바다·백사장·방파제에는 건설할 수 없어요';else if(uu==4)bad='산악·숲 보전지역에는 건설할 수 없어요';else if(uu==5)bad='하천에는 건설할 수 없어요';else if(UIND.includes(k)&&t!='ind'&&t!='road')bad=uu==7?'주거단지에는 공장·협력사·출고센터를 지을 수 없어요 · 하단 울산 산업단지로 지어 주세요':'공장·협력사·출고센터·R&D는 하단 울산 산업단지(회색 부지)에만 지을 수 있어요';else if(URES.includes(k)&&uu!=7&&t!='road')bad='아파트·주거 시설은 좌측·중앙 주거단지(잔디 구역)에만 지을 수 있어요'}if(k=='road'){if(U0&&(uu==1||uu==2||uu==3))bad='동해 바다·백사장에는 도로를 깔 수 없어요';if(B[j]&&B[j][i])bad='이미 건물이 있어요';else if(z=='city')bad='주거 단지에는 도로를 깔 수 없어요';else if(t=='mtn')bad='산지에는 도로를 깔 수 없어요';else if(t=='lake'||t=='sea'||t=='riv')bad='물 위에는 도로를 깔 수 없어요';else if(t=='pier')bad='부두에는 도로를 깔 수 없어요';else if(ZBk(i,j))bad='공단 공용 시설 부지예요';else if(isBay(i,j))bad='출고센터 상차장은 비워 두세요';fx.push(['🛣 도로 1칸 '+fmtC(roadC())+' · 탭=조준 · 드래그=지도 이동','#7fe0ff']);return{zn:ZNm,bad,fx}}
+function zoneInfo(k,i,j){const t=tt(i,j),z=zoneOf(i,j),fx=[],U0=G.ci===0,uu=U0?uzn(i,j):-1;let bad='';const ZNm=U0?(ULZN[uu]||ZN[z]):ZN[z];if(U0&&k!='road'&&!(B[j]&&B[j][i])){if(uu==1||uu==2||uu==3)bad='동해 바다·백사장·방파제에는 건설할 수 없어요';else if(uu==4)bad='산악·숲 보전지역에는 건설할 수 없어요';else if(uu==5)bad='하천에는 건설할 수 없어요';}if(k=='road'){if(U0&&(uu==1||uu==2||uu==3))bad='동해 바다·백사장에는 도로를 깔 수 없어요';if(B[j]&&B[j][i])bad='이미 건물이 있어요';else if(z=='city')bad='주거 단지에는 도로를 깔 수 없어요';else if(t=='mtn')bad='산지에는 도로를 깔 수 없어요';else if(t=='lake'||t=='sea'||t=='riv')bad='물 위에는 도로를 깔 수 없어요';else if(t=='pier')bad='부두에는 도로를 깔 수 없어요';else if(ZBk(i,j))bad='공단 공용 시설 부지예요';else if(isBay(i,j))bad='출고센터 상차장은 비워 두세요';fx.push(['🛣 도로 1칸 '+fmtC(roadC())+' · 탭=조준 · 드래그=지도 이동','#7fe0ff']);return{zn:ZNm,bad,fx}}
  if(bad);else if(B[j]&&B[j][i])bad='이미 건물이 있어요';else if(isBay(i,j))bad='출고센터 상차 구역이에요';else if(ZBk(i,j))bad='공단 공용 시설(변전소·저장탱크) 부지예요';
  else if(k=='port'){if(t!='pier')bad='수출항은 바다에 붙은 부두 칸에만 지을 수 있어요'}
  else if(z=='city')bad='주거 단지·회장님 저택 부지에는 건설할 수 없어요';
  else if(t=='road'||t=='hwy'||t=='frail')bad='도로·선로 위에는 지을 수 없어요';
  else if(t=='mtn')bad='산지에는 건설할 수 없어요';else if(t=='lake')bad='호수·하천에는 건설할 수 없어요';
  else if(t=='pier'||t=='sea')bad='부두에는 수출항만 지을 수 있어요';
- else if(z=='ind'&&!SUP.includes(k)&&!U0)bad=FAC.includes(k)?'자동차 공장·출고센터·야적장은 일반 부지에만 건설 가능':'산업단지에는 협력사만 지을 수 있어요';
+ else if(0)bad=FAC.includes(k)?'자동차 공장·출고센터·야적장은 일반 부지에만 건설 가능':'산업단지에는 협력사만 지을 수 있어요';
  if(!bad&&SUPALL.includes(k)){const q=supAdjAt(k,i,j,G.tool=='move'&&G.mv&&G.mv.k==k?G.mv:null);if(q)bad='다른 협력사('+BT[q.k].n+')와 붙여 지을 수 없어요 · 모든 협력사·서열사는 최소 1칸(도로 또는 빈 부지) 띄워야 해요'}
  if(SUP.includes(k))fx.push(z=='ind'?['💸 산업단지 할인 -35% 적용','#7fe39b']:['💡 산업단지에 지으면 건설비 -35%','#ffc233']);
  if(k=='dealer'){const m=dealerMult(i,j),d=cityDist(i,j);fx.push([(d<=2?'🏙 도시 인접':'🏙 도시까지 '+d.toFixed(0)+'칸')+' · 판매속도 '+Math.round(m*100)+'%',m>=1.2?'#7fe39b':m>=.95?'#e9eef2':'#ff8a6a'])}
- if(FAC.includes(k)&&!bad)fx.push([U0&&UIND.includes(k)?'✔ 울산 산업단지 · 자동차 공장 건설 가능':'✔ 일반 부지 · 자동차 공장 건설 가능','#7fe39b']);
+ if(FAC.includes(k)&&!bad)fx.push(['✔ 팩토리 부지 · 건설 가능','#7fe39b']);
  return{zn:ZNm,bad,fx}}
 function zoneTip(k,i,j,sx,sy,mv){const zi=zoneInfo(k,i,j),cost=buildCost(k,i,j),ls=[[zi.zn,'#ffe3a0',14]];if(zi.bad)ls.push(['⛔ '+zi.bad,'#ff7a6a',12]);zi.fx.forEach(f=>ls.push([f[0],f[1],12]));if(!zi.bad&&!mv)ls.push(['🏗 '+BT[k].n+' '+fmtC(cost)+''+(cost<buildCost(k)?' (정가 '+fmtC(buildCost(k))+')':''),'#ffd24a',12]);
  x.font='700 13px Pretendard,"Noto Sans KR",sans-serif';const w=Math.min(W-16,Math.max(...ls.map(l=>x.measureText(l[0]).width))+24),h=ls.length*19+12;let a=sx+18,b=sy-h-14;if(a+w>W-8)a=sx-w-18;if(b<48)b=sy+24;a=Math.max(8,a);RR(a,b,w,h,8,'rgba(14,17,21,.94)',zi.bad?'#ff6a5a':'#ffb300');ls.forEach((l,n)=>TXF(l[0],a+12,b+22+n*19,l[1],l[2],'left',w-20))}
@@ -973,7 +982,7 @@ function cityObj(o,tm){const z=cam.z,fi=o.i+.5,fj=o.j+.5,s=o.s;if(B[o.j]&&B[o.j]
  case 'freight':{const A=o.a,Bd=o.b+1,span=Bd-A+8,ph=(tm*.5)%span,base=A-6+ph,RJ=o.j+.5;for(let k=0;k<6;k++){const u=base-k*1.05;if(u<A+.3||u>Bd-.4)continue;const cars=k==0;ib(u,RJ,.92,.4,cars?12:11,cars?'#d8432c':['#2f5fa8','#3a7a4a','#c98a2a','#7a4a8a','#2f7a8a'][k%5],{edge:1},2);if(cars){const w=WP(u+.3,RJ,15);x.fillStyle='#ffe9a8';x.fillRect(w[0]-2*z,w[1]-2*z,4*z,3*z)}}break}}}
 /* 구역 경계선 · 라벨 */
 
-function zoneLines(tm){const z=cam.z,act=G.tool&&G.tool!='del'&&G.tool!='bridge';if(!act){groundText('INDUSTRIAL COMPLEX',ILAB[0],ILAB[1],'rgba(70,82,100,.55)');return}x.setLineDash([10*z,6*z]);x.strokeStyle=act?'rgba(120,220,255,.95)':'rgba(120,220,255,.45)';x.lineWidth=(act?3:2)*z;x.beginPath();CEDGE.forEach(([a,b,c2,d])=>{const p=WP(a,b),q=WP(c2,d);x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1])});x.stroke();
+function zoneLines(tm){return;/* v153: 구역 구분선 제거 (통합 팩토리 월드) */const z=cam.z,act=G.tool&&G.tool!='del'&&G.tool!='bridge';x.setLineDash([10*z,6*z]);x.strokeStyle=act?'rgba(120,220,255,.95)':'rgba(120,220,255,.45)';x.lineWidth=(act?3:2)*z;x.beginPath();CEDGE.forEach(([a,b,c2,d])=>{const p=WP(a,b),q=WP(c2,d);x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1])});x.stroke();
  x.strokeStyle=act?'rgba(255,190,40,.95)':'rgba(255,190,40,.5)';x.lineWidth=(act?3:2)*z;x.beginPath();IEDGE.forEach(([a,b,c2,d])=>{const p=WP(a,b),q=WP(c2,d);x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1])});x.stroke();x.setLineDash([]);
  groundText('INDUSTRIAL COMPLEX',ILAB[0],ILAB[1],'rgba(255,200,60,.9)')}
 /* --- 산 --- */
@@ -1262,7 +1271,7 @@ const fpOf=(b,lv)=>{const L=Math.min(3,lv==null?(b.lv||0):lv);return PR[b.k]?FPL
 const PX=3,PBOOST=1.5,spdOf=b=>PR[b.k]?SPF[Math.min(3,b.lv||0)]*PBOOST*(G.tut?1:PX):1+.12*(b.lv||0);
 const upCost=b=>Math.round(UPC[Math.min(3,b.lv+1)]*(G.city.b||1)),supUpCost=b=>Math.round(SUPC[Math.min(3,b.lv+1)]*(G.city.b||1));
 const minLv=()=>Math.min(...['press','body','paint','asm'].map(k=>lvOf(k)));
-const terOK=(k,i,j)=>{const t=T[j][i];if(k=='port')return t=='pier';if(G.ci===0)return UIND.includes(k)?t=='ind':URES.includes(k)?t=='land'&&UZN[j*N+i]==7:t=='land'||t=='dirt'||t=='ind';if(SUP.includes(k))return t=='land'||t=='dirt'||t=='ind';return t=='land'||t=='dirt'};
+const terOK=(k,i,j)=>{const t=T[j][i];if(k=='port')return t=='pier';return t=='land'||t=='dirt'||t=='ind';if(SUP.includes(k))return t=='land'||t=='dirt'||t=='ind';return t=='land'||t=='dirt'};
 function labFix(){const lb=labB();if(!lb)return;setB(lb,0);G.list.forEach(q=>{if(q!==lb)setB(q,1)});if(fpBad('lab',lb.i,lb.j,2,2,lb).length){let best=null,bd=1e9;for(let j=2;j<N-3;j++)for(let i=2;i<N-3;i++){const d=Math.hypot(i-lb.i,j-lb.j);if(d<bd&&!fpBad('lab',i,j,2,2,lb).length){bd=d;best=[i,j]}}if(best){lb.i=best[0];lb.j=best[1]}}setB(lb,1)}
 function fpBad(k,i,j,w,h,self){const bad=[];for(let b=0;b<h;b++)for(let a=0;a<w;a++){const u=i+a,v=j+b;if(u<0||v<0||u>=N||v>=N){bad.push([u,v]);continue}const o=B[v][u];if((o&&o!==self)||isBay(u,v)||ZBk(u,v)||!terOK(k,u,v))bad.push([u,v])}if(SUPALL.includes(k)&&!bad.length&&supAdjAt(k,i,j,self))for(let b=0;b<h;b++)for(let a=0;a<w;a++)bad.push([i+a,j+b]);return bad}
 function setB(b,on){fpCells(b).forEach(([i,j])=>{if(i<0||j<0||i>=N||j>=N)return;if(on)B[j][i]=b;else if(B[j][i]===b)B[j][i]=null})}
@@ -2123,10 +2132,10 @@ function ulsAnim(tm){if(G.ci!==0)return;const z=cam.z,[[a,b],[c]]=ULS.BW;
   else if(p<.5){const f=(p-.42)/.08;x.fillStyle='rgba(255,255,255,'+(.7*(1-f))+')';for(let k=0;k<16;k++){const ang=-Math.PI*hs(k*3.1+off),r=(10+f*30)*z;x.beginPath();x.arc(q[0]+Math.cos(ang)*r,q[1]+Math.sin(ang)*r*.5-(1-f)*14*z*hs(k),1.6*z,0,7);x.fill()}}
   else if(p>.86){const f=(p-.86)/.14;x.fillStyle='rgba(235,248,255,'+(.75*Math.sin(Math.PI*f))+')';x.beginPath();x.ellipse(q[0]-14*z,q[1]-(6+f*16)*z,3*z,(5+f*8)*z,0,0,7);x.fill()}})}
 /* 스냅: 공장·협력사·R&D를 산업단지 밖(또는 막힌 칸)에 놓으면 가장 가까운 산업단지 빈 부지로 */
-function ulsSnap(k,i,j){const ri=URES.includes(k);if(G.ci!==0||!(UIND.includes(k)||ri)||G.tut||i<0||j<0||i>=N||j>=N)return null;if(canBuild(k,i,j))return null;let best=null,bd=1e9;
+function ulsSnap(k,i,j){return null;/* v153: 구역 제한 해제 → 스냅 불필요 */const ri=URES.includes(k);if(G.ci!==0||!(UIND.includes(k)||ri)||G.tut||i<0||j<0||i>=N||j>=N)return null;if(canBuild(k,i,j))return null;let best=null,bd=1e9;
  for(let b=-16;b<=16;b++)for(let a=-16;a<=16;a++){const u=i+a,v=j+b,d=a*a+b*b;if(d>=bd||u<0||v<0||u>=N||v>=N||(ri?UZN[v*N+u]!=7:T[v][u]!='ind'))continue;if(!canBuild(k,u,v))continue;bd=d;best=[u,v]}return best}
-const ULZN={0:'🌳 완충 녹지',1:'🌊 동해 바다',2:'🏖 백사장',3:'🌊 방파제',4:'⛰ 산악·숲 보전지역',5:'🏞 소하천·연못',6:'🏭 울산 산업단지',7:'🏘 주거·상업 구역',8:'⚓ 부두',9:'🌉 다리'};
-function ulsMiniC(i,j){const u=UZN[j*N+i],t=T[j][i];if(t=='road')return'#3b424c';return u==1||u==3||u==5?DIO.water:u==2?DIO.sand:u==4?DIO.mtn:u==6?DIO.ind:u==7?DIO.res:u==8?DIO.pier:DIO.land}
+const ULZN={0:'🏗 팩토리 부지',1:'🌊 동해 바다',2:'🏖 백사장',3:'🌊 방파제',4:'⛰ 산악·숲 보전지역',5:'🏞 소하천·연못',6:'🏗 팩토리 부지',7:'🏗 팩토리 부지',8:'⚓ 부두',9:'🌉 다리'};
+function ulsMiniC(i,j){const t=T[j][i];if(t=='road')return'#e8edf2';if(t=='sea'||t=='riv'||t=='lake')return TXD.WD?texSea(TXD.WD[j*N+i]):'#1b6a8a';if(t=='mtn')return TEXC.rock;if(t=='pier')return TEXC.pier;return TXD.GR&&TXD.GR[j*N+i]?TEXC.grass:TEXC.conc}
 /* ===== 🏛 건축 디오라마 땅판 (v150) — 단색 톤 + 미세 격자 · 체커보드/산/바다 파도/나무/고래 등 도형 오브젝트 없음 =====
    bg: 캔버스 바깥 · land: 일반 부지 · ind: 산업단지 · res: 주거단지 · water/sand/mtn: 건설 불가 지형(단색으로만 구분) · edge/edge2: 땅판 단면 */
 const DIO={bg:'#181c24',land:'#c5c9b6',ind:'#cfd4dc',res:'#a8c49a',water:'#9ab1c2',sand:'#dcd5c2',mtn:'#b1b6a3',pier:'#b8bdc5',city:'#d3d0c8',edge:['#4a505c','#2b3038'],edge2:['#383d47','#1f232a'],gridI:'rgba(45,55,70,.10)',gridL:'rgba(60,70,55,.05)',blk:'rgba(64,92,56,.38)',bndI:'rgba(70,82,100,.55)',bndR:'rgba(78,108,66,.6)',shore:'rgba(70,95,120,.35)'};
@@ -2149,8 +2158,63 @@ function dioSlab(){const z=cam.z,a=P(0,0),b=P(N,0),c=P(N,N),d=P(0,N),D=Math.max(
  const fR=x.createLinearGradient(0,b[1],0,b[1]+D);fR.addColorStop(0,DIO.edge2[0]);fR.addColorStop(1,DIO.edge2[1]);poly([c,b,dn(b,D),dn(c,D)],fR);
  x.strokeStyle='rgba(255,255,255,.07)';x.lineWidth=1;x.beginPath();x.moveTo(d[0],d[1]+D*.38);x.lineTo(c[0],c[1]+D*.38);x.lineTo(b[0],b[1]+D*.38);x.stroke();
  x.strokeStyle='rgba(255,255,255,.22)';x.lineWidth=Math.max(1,1.4*z);x.beginPath();x.moveTo(d[0],d[1]);x.lineTo(c[0],c[1]);x.lineTo(b[0],b[1]);x.stroke()}
+/* ===== 🏭 메가 팩토리 월드 바닥 (v153) — 256×256 오프스크린 질감 패턴(createPattern) · 아이소 변환으로 땅에 밀착 =====
+   콘크리트(기본 부지) · 올리브 잔디(주거/공원/물가) · 암반 숲(산악, 건설 불가) · 바다(깊이 그라데이션 + 잔물결) · 안벽/부두(노란 안전선) */
+const TEXC={conc:'#6e747c',grass:'#4d6b45',rock:'#3e4a3b',sea0:[43,179,163],sea1:[11,58,120],quay:'#a3a9b0',quayS:'#5d636b',safe:'#f2c230',pier:'#848b94',bank:'#5f7a52'};
+const TXP={cv:{},pt:{}};
+function texRnd(sd){let s=sd>>>0||1;return()=>{s^=s<<13;s^=s>>>17;s^=s<<5;return((s>>>0)%100000)/100000}}
+function texMake(kind){const S=256,c=document.createElement('canvas');c.width=S;c.height=S;const g=c.getContext('2d'),R=texRnd({conc:11,grass:23,rock:37,ripple:51}[kind]);
+ const wrap=(f)=>{for(const dx of[-S,0,S])for(const dy of[-S,0,S]){g.save();g.translate(dx,dy);f();g.restore()}};
+ const noise=(amp,base)=>{const im=g.getImageData(0,0,S,S),d=im.data;for(let k=0;k<d.length;k+=4){const n=(R()-.5)*amp;d[k]=Math.max(0,Math.min(255,d[k]+n));d[k+1]=Math.max(0,Math.min(255,d[k+1]+n));d[k+2]=Math.max(0,Math.min(255,d[k+2]+n))}g.putImageData(im,0,0)};
+ if(kind=='conc'){g.fillStyle=TEXC.conc;g.fillRect(0,0,S,S);
+  for(let k=0;k<26;k++){const x0=R()*S,y0=R()*S,r=10+R()*40;wrap(()=>{const rg=g.createRadialGradient(x0,y0,0,x0,y0,r);rg.addColorStop(0,R()>.5?'rgba(255,255,255,.05)':'rgba(0,0,0,.06)');rg.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=rg;g.fillRect(x0-r,y0-r,2*r,2*r)})}
+  noise(14);
+  /* 줄눈: 타일 경계(128px) 진하게 + 절반(64px) 확장 줄눈 연하게 */
+  g.fillStyle='rgba(30,34,40,.45)';for(let q=0;q<S;q+=128){g.fillRect(q,0,1.6,S);g.fillRect(0,q,S,1.6)}g.fillStyle='rgba(255,255,255,.10)';for(let q=0;q<S;q+=128){g.fillRect(q+1.6,0,1,S);g.fillRect(0,q+1.6,S,1)}
+  g.fillStyle='rgba(30,34,40,.16)';for(let q=64;q<S;q+=128){g.fillRect(q,0,1,S);g.fillRect(0,q,S,1)}
+  /* 타이어 자국 */
+  for(let k=0;k<5;k++){const x0=R()*S,y0=R()*S,a=R()*Math.PI,L=60+R()*90,cv=(R()-.5)*60;wrap(()=>{g.strokeStyle='rgba(20,22,26,'+(.05+R()*.05)+')';g.lineWidth=5;for(const o of[-7,7]){g.beginPath();const ox=Math.cos(a+1.57)*o,oy=Math.sin(a+1.57)*o;g.moveTo(x0+ox,y0+oy);g.quadraticCurveTo(x0+ox+Math.cos(a)*L/2+cv,y0+oy+Math.sin(a)*L/2-cv,x0+ox+Math.cos(a)*L,y0+oy+Math.sin(a)*L);g.stroke()}})}
+  for(let k=0;k<40;k++){g.fillStyle='rgba(20,22,26,.25)';g.fillRect(R()*S,R()*S,1.2,1.2)}}
+ else if(kind=='grass'){g.fillStyle=TEXC.grass;g.fillRect(0,0,S,S);for(let k=0;k<30;k++){const x0=R()*S,y0=R()*S,r=12+R()*36;wrap(()=>{const rg=g.createRadialGradient(x0,y0,0,x0,y0,r);rg.addColorStop(0,R()>.5?'rgba(140,170,90,.10)':'rgba(10,30,10,.12)');rg.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=rg;g.fillRect(x0-r,y0-r,2*r,2*r)})}
+  noise(18);for(let k=0;k<900;k++){const x0=R()*S,y0=R()*S,l=2+R()*3;g.strokeStyle=R()>.5?'rgba(120,150,80,.35)':'rgba(25,45,20,.35)';g.lineWidth=.8;g.beginPath();g.moveTo(x0,y0);g.lineTo(x0+(R()-.5)*1.5,y0-l);g.stroke()}
+  g.fillStyle='rgba(255,255,255,.025)';g.fillRect(0,0,S,64);g.fillRect(0,128,S,64)}
+ else if(kind=='rock'){g.fillStyle=TEXC.rock;g.fillRect(0,0,S,S);noise(22);
+  for(let k=0;k<70;k++){const x0=R()*S,y0=R()*S,r=6+R()*16,col=R()>.35?['#2c3b2b','#34472f','#3c5234'][k%3]:['#6b6d66','#5d5f59'][k%2];wrap(()=>{g.fillStyle='rgba(0,0,0,.22)';g.beginPath();g.ellipse(x0+3,y0+3,r,r*.8,0,0,7);g.fill();g.fillStyle=col;g.beginPath();g.ellipse(x0,y0,r,r*.8,0,0,7);g.fill();g.fillStyle='rgba(255,255,255,.07)';g.beginPath();g.ellipse(x0-r*.3,y0-r*.3,r*.45,r*.35,0,0,7);g.fill()})}}
+ else if(kind=='ripple'){g.clearRect(0,0,S,S);for(let k=0;k<70;k++){const x0=R()*S,y0=R()*S,l=8+R()*22;wrap(()=>{g.strokeStyle='rgba(255,255,255,'+(.06+R()*.12)+')';g.lineWidth=1+R();g.beginPath();g.moveTo(x0,y0);g.quadraticCurveTo(x0+l/2,y0-2.5,x0+l,y0);g.stroke()})}}
+ TXP.cv[kind]=c;return c}
+function texPat(kind){let p=TXP.pt[kind];if(p&&p._ctx===x)return p;const c=TXP.cv[kind]||texMake(kind);p=x.createPattern(c,'repeat');p._ctx=x;TXP.pt[kind]=p;return p}
+/* 아이소 변환: 텍스처 128px = 타일 1칸 */
+function texSet(p){const z=cam.z,s=1/128;try{p.setTransform(new DOMMatrix([KW*z*s,KH*z*s,-KW*z*s,KH*z*s,cam.x,cam.y]))}catch(e){}return p}
+/* SV마다 1회: 물 깊이(해안까지 거리) · 잔디 마스크(주거 건물 주변 · 공원 · 물가 · 산기슭) */
+const TXD={v:-1,ci:-1,WD:null,GR:null};
+const texWater=t=>t=='sea'||t=='lake'||t=='riv';
+function texPrep(){if(TXD.v===SV&&TXD.ci===G.ci)return;const WD=new Float32Array(N*N).fill(99),GR=new Uint8Array(N*N),Q=[];
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){if(!texWater(T[j][i])){WD[j*N+i]=0;Q.push(j*N+i)}}
+ for(let h=0;h<Q.length;h++){const u=Q[h],ui=u%N,uj=(u/N)|0;for(const[a,b]of[[1,0],[-1,0],[0,1],[0,-1]]){const vi=ui+a,vj=uj+b;if(vi<0||vj<0||vi>=N||vj>=N)continue;const v=vj*N+vi;if(WD[v]>WD[u]+1){WD[v]=WD[u]+1;Q.push(v)}}}
+ const sd=G.ci*5.3+2,near=(i,j,ks,r)=>G.list.some(b=>{if(!ks.includes(b.k))return false;const[w,h]=fpOf(b);return i>=b.i-r&&i<b.i+w+r&&j>=b.j-r&&j<b.j+h+r});
+ const big=G.list.filter(b=>!['res','mansion','dealer'].includes(b.k));
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){const t=T[j][i];if(t!='land'&&t!='dirt'&&t!='ind'&&t!='road')continue;let g=0;
+  if(near(i,j,['res','mansion'],1))g=1;
+  else if([[1,0],[-1,0],[0,1],[0,-1]].some(([a,b])=>{const q=tt(i+a,j+b);return q=='mtn'||q=='riv'||q=='lake'}))g=1;
+  else if(smooth(i*.13,j*.13,sd)>.74&&!big.some(b=>{const[w,h]=fpOf(b);return i>=b.i-2&&i<b.i+w+2&&j>=b.j-2&&j<b.j+h+2}))g=1;
+  GR[j*N+i]=g}
+ Object.assign(TXD,{v:SV,ci:G.ci,WD,GR})}
+function texSea(d){const k=Math.min(1,Math.pow(Math.max(0,d-.5)/10,.75));return'rgb('+[0,1,2].map(q=>Math.round(TEXC.sea0[q]*(1-k)+TEXC.sea1[q]*k)).join(',')+')'}
+function texTile(i,j,t){if(t=='road'||t=='hwy'||t=='frail')return 0;const z=cam.z,c=uQ(i,j),U=G.ci===0,u=U?UZN[j*N+i]:-1;
+ if(texWater(t)){const nat=t=='riv'||t=='lake';uFill(c,nat?'#3f8fa8':texSea(TXD.WD[j*N+i]));if(z>=.3){x.fillStyle=texSet(texPat('ripple'));poly(c,x.fillStyle)}
+  if(u==3){const d=[P(i,j+.32),P(i+1,j+.32),P(i+1,j+.68),P(i,j+.68)];poly([P(i,j+.36),P(i+1,j+.36),P(i+1,j+.74),P(i,j+.74)],'rgba(0,20,40,.3)');poly(d,TEXC.quay);uLine(P(i,j+.5),P(i+1,j+.5),TEXC.safe,1.3*z)}
+  /* 물가 마감: 바다 = 콘크리트 안벽 + 노란 안전선 · 하천/연못 = 잔디 둑 */
+  const E=[[0,-1,0,1],[1,0,1,2],[0,1,2,3],[-1,0,3,0]];E.forEach(([a,b,p,q])=>{const nt=tt(i+a,j+b);if(texWater(nt)||nt=='void')return;const A=c[p],B2=c[q],cx=(c[0][0]+c[2][0])/2,cy=(c[0][1]+c[2][1])/2,w=.16,In=pt=>[pt[0]+(cx-pt[0])*w*2,pt[1]+(cy-pt[1])*w*2];
+   if(nat){poly([A,B2,In(B2),In(A)],TEXC.bank);uLine(In(A),In(B2),'rgba(20,40,30,.35)',1*z)}
+   else{poly([A,B2,In(B2),In(A)],TEXC.quay);uLine(In(A),In(B2),TEXC.quayS,2.2*z);uLine(A,B2,TEXC.safe,1.6*z)}});return 1}
+ if(t=='pier'){x.fillStyle=texSet(texPat('conc'));uFill(c,x.fillStyle);poly(c,'rgba(40,46,54,.28)');if(z>=.45){for(let k=1;k<4;k++)uLine(P(i+k/4,j),P(i+k/4,j+1),'rgba(20,24,30,.25)',.8*z)}
+  [[1,0,1,2],[0,-1,0,1],[0,1,2,3]].forEach(([a,b,p,q])=>{if(texWater(tt(i+a,j+b)))uLine(c[p],c[q],TEXC.safe,1.8*z)});if(z>=.5){const q=WP(i+.82,j+.5);x.fillStyle='#22262b';x.beginPath();x.ellipse(q[0],q[1]-2*z,2.6*z,1.6*z,0,0,7);x.fill();x.fillRect(q[0]-2.6*z,q[1]-5*z,5.2*z,3*z)}return 1}
+ if(t=='mtn'){x.fillStyle=texSet(texPat('rock'));uFill(c,x.fillStyle);return 1}
+ const g=TXD.GR[j*N+i];x.fillStyle=texSet(texPat(g?'grass':'conc'));uFill(c,x.fillStyle);
+ if(g&&z>=.35){[[1,0,1,2],[0,-1,0,1],[0,1,2,3],[-1,0,3,0]].forEach(([a,b,p,q])=>{const ii=i+a,jj=j+b;if(ii<0||jj<0||ii>=N||jj>=N)return;const nt=T[jj][ii];if(!TXD.GR[jj*N+ii]&&(nt=='land'||nt=='dirt'||nt=='ind'))uLine(c[p],c[q],'rgba(205,208,200,.55)',1.6*z)})}
+ return 1}
 function tilesInto(tm){const z=cam.z,cs=[toTile(0,0),toTile(W,0),toTile(0,H),toTile(W,H)],i0=Math.max(0,Math.min(...cs.map(q=>q[0]))-1),i1=Math.min(N-1,Math.max(...cs.map(q=>q[0]))+1),j0=Math.max(0,Math.min(...cs.map(q=>q[1]))-1),j1=Math.min(N-1,Math.max(...cs.map(q=>q[1]))+1);
- dioSlab();if(GF.v!==SV)gInit();const UO=G.ci===0;for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){const[px,py]=P(i,j);if(px+66*z<0||px-66*z>W||py+66*z<0||py-2*z>H)continue;const t=i>=0&&j>=0&&i<N&&j<N?T[j][i]:null;if(t&&dioTile(i,j,t))continue;if(t=='land'||t=='dirt'||t=='ind'||t=='mtn')groundTile(i,j);else if(t=='road'){if(SIMC)simWalk(i,j);else groundTile(i,j);drawRoad(i,j)}else x.drawImage(getSpr(i,j),px-66*z,py-2*z,132*z,68*z)}
+ dioSlab();texPrep();if(GF.v!==SV)gInit();const UO=G.ci===0;for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){const[px,py]=P(i,j);if(px+66*z<0||px-66*z>W||py+66*z<0||py-2*z>H)continue;const t=i>=0&&j>=0&&i<N&&j<N?T[j][i]:null;if(t&&texTile(i,j,t))continue;if(t=='land'||t=='dirt'||t=='ind'||t=='mtn')groundTile(i,j);else if(t=='road'){if(SIMC)simWalk(i,j);else groundTile(i,j);drawRoad(i,j)}else x.drawImage(getSpr(i,j),px-66*z,py-2*z,132*z,68*z)}
  const it=[];
  const nearRd=(i,j)=>[[1,0],[-1,0],[0,1],[0,-1]].some(([a,b])=>T[j+b]&&T[j+b][i+a]=='road');PROPS.forEach(p=>{if(!DIO_SKIP[p.ty]&&!B[p.j][p.i]&&!isBay(p.i,p.j)&&T[p.j][p.i]!='road'&&!(SIMC&&nearRd(p.i,p.j))&&vis(p.i+.5,p.j+.5))it.push([p.i+p.j+1,()=>drawProp(p)])});
  CITYO.forEach(o=>{if(!ANIM_CO[o.ty]&&vis(o.i+.5,o.j+.5,o.r||320))it.push([o.k,()=>cityObj(o,tm)])});lampItems(it);it.sort((a,b)=>a[0]-b[0]).forEach(q=>q[1]())}
@@ -2300,7 +2364,7 @@ function hud(tm){G.btns=[];G.obR=[];G.rptR=null;G.cardR=null;nmHide();if(!G.lab)
  if(G.tool&&(G.pc||(G.tool=='move'&&G.mv&&G.mvP)))placePanel();else if(G.tool&&G.tool!='road'){const k=G.tool;let t2;if(k=='bridge')t2=G.brA?'🌉 '+BT[G.brA.k].n+' → 연결할 건물을 누르세요 ('+fmtC(200)+'+칸당 '+fmtC(120)+', 14칸 이내)':'🌉 출발 공정을 누르세요 · 다음 단계와 연결 ('+FLOWTXT+')';else if(k=='move')t2=G.mv?(G.mvP?'↔ 위치 선택됨 · 건물 위 [✔ 이동 확인]을 눌러 확정하세요':'↔ '+BT[G.mv.k].n+' → 초록색 칸 중 옮길 곳을 누르세요 (이동비 '+fmtC(mvFee(G.mv))+')'):'↔ 옮길 건물(회장님 저택 포함)이나 컨베이어를 누르세요';else if(k=='del')t2='🗑 철거할 건물·도로·컨베이어를 누르세요 (건물 70% · 도로·컨베이어 50% 환급)';else if(k=='road')t2=G.rdP?'🛣 가상 도로 편집 중 · [도로 건설 확정]을 눌러야 건설돼요':G.rdA?'🛣 시작: '+rdNameP(G.rdA)+' · 지도를 끌어 이동 → 끝 지점 탭 → [끝 지점 확인]':'🛣 도로: 시작 지점 탭 → [시작 지점 확인] · 지도는 끌어서 이동 (칸당 '+fmtC(roadC())+')';else t2='🏗 '+(SUP.includes(k)?(G.supG?GNAME[G.supG]+' ':'계통 선택 · ')+TIERN[+k[3]]:BT[k].n)+' 건설 ('+fmtC(buildCost(k))+') · '+(k=='port'?'바다에 붙은 부두 칸':SUP.includes(k)?'산업단지(-35%) 또는 일반 부지':k=='dealer'?'일반 부지 · 도시 가까울수록 판매↑':'일반 부지(초록 칸)')+'을 누르세요';
   x.font='700 13px Pretendard,"Noto Sans KR",sans-serif';const pw=Math.min(W-mmw-170,x.measureText(t2).width+112),px=Math.max(84,Math.min(W-mmw-70-pw,W/2-pw/2)),py=H-56;RR(px,py,pw,36,8,'rgba(20,23,28,.95)','#F59E0B');TXF(t2,px+16,py+23,'#ffe3a0',13,'left',pw-104);btn(px+pw-86,py+4,80,28,'✕ 취소',()=>{G.tool=null;G.mv=null;G.brA=null},{al:'c',sz:12,id:'cancel'});if(k=='move'&&G.mv&&G.mv.k=='mansion')btn(px+pw-172,py+4,82,28,'🏛 차고',()=>{G.tool=null;G.mv=null;G.garU=1},{al:'c',sz:12})}
  if(G.sel&&!G.tool&&!G.menu){if(G.sel.bc)bcCard(G.sel,tm);else cardUI(G.sel,tm)}if(G.fin)finPop();
- if(G.lab)labUI(tm);if(G.car)carUI(tm);if(G.tm)tmenu();if(G.crO&&!G.tm&&!G.tr)crUI(tm);if(G.milO&&!G.crO&&!G.tm&&!G.tr&&!G.lab)milUI(tm);if(G.rep)repModal();protoApply();misCard(tm);truckBadge();
+ if(G.lab)labUI(tm);if(G.car)carUI(tm);if(G.tm)tmenu();if(G.crO&&!G.tm&&!G.tr)crUI(tm);if(G.milO&&!G.crO&&!G.tm&&!G.tr&&!G.lab)milUI(tm);if(G.rep)repModal();protoApply();misCard(tm);
  mvConfirmUI();pcConfirmUI();if(G.selV&&!G.tool)vehUI();else if(G.selBr&&!G.tool)brUI();else if(G.selRd&&!G.tool)rdUI();else if(G.selM&&!G.tool)mUI();if(G.dfSel&&!G.tool&&!G.milO)dfUI(tm);if(G.ordSel)ordUI();if(G.prodV)prodPanel();rdPanel();supPanel();if(G.inv)invUI();if(G.garU)garUI();if(G.map)mapUI();if(G.spd>2&&!G.lab&&!G.car){RR(W/2-70,H-30,140,20,4,'rgba(120,10,10,.9)','#ff5a5a');TX('🛠 운영자 배속 x'+G.spd,W/2,H-16,'#fff',11,'center')}if(PAUSE&&!G.lab&&!G.car){RR(W/2-64,TKH+50,128,22,11,'rgba(10,12,16,.88)','#F59E0B');TX('⏸ 일시정지 중',W/2,TKH+65,'#ffd27a',12,'center','800')}if(G.sysM)sysMenu();if(!G.lab&&!G.car)mwUI(tm);{const n2=nowS(),dt2=Math.min(.05,n2-(G.cfT||n2));G.cfT=n2;confetti(dt2)}if(G.gpan)gradePanel(tm);if(G.eqPop&&!G.tut&&!G.tut2&&!G.lab&&!G.car&&!G.rpt)eqPopUI();gradeFX();tutOverlay(tm);tut2Overlay(tm);tutSkip(tm);if(QB&&QB.on)qbUI(tm);drawTip(tm);tpopDraw()}
 /* ======================= 경제 v2: 3대 공정 재료(1~10등급 × ★0~★2) · 머지 합성 · 분해 → 💰골드 환급 · 재료 출도 · 완성차 도감 20종 ======================= */
 const MTY=[['press','🔩','금속','#7fb8ff'],['paint','🎨','페인트','#ff7ad9'],['asm','🛋️','내장재','#ffd24a']],MNM={press:'금속',paint:'페인트',asm:'내장재'},MTI={press:'🔩',paint:'🎨',asm:'🛋️'},MTC={press:'#7fb8ff',paint:'#ff7ad9',asm:'#ffd24a'};
@@ -2791,7 +2855,7 @@ const misCur=()=>MIS2[G.mq||0];
 function misClaim(){const m=misCur();if(!m||m[1]()<m[2])return;const[mo,mt]=m[3];G.money+=mo;G.mat=Math.min(999,(G.mat||0)+mt);G.mq=(G.mq||0)+1;tip('🎯 미션 완료!'+(mo?' +'+won(mo):'')+(mt?' · 🧩+'+mt:''),W/2,110);burst(150,70,40);save()}
 /* 🔎 3D 트럭 로드 상태 배지 (미션 카드 아래 · 실시간) */
 function truckBadge(){if(G.st!=1||G.lab||G.car||G.tm||G.crO||G.milO||G.glob||G.ordSel||!window.MDL)return;truckPreload();const a=6;let b=TKH+48+(G.tut?0:40);
- Object.keys(TRUCK_GLB_CONFIG).forEach((k,n)=>{const e=MDL.ST[k],tg='T'+(n+1);let t,col,bd;
+ Object.keys(TRUCK_GLB_CONFIG).forEach((k,n)=>{const e=MDL.ST[k],tg='T'+(n+1);let t,col,bd;if(e&&e.st=='ok')return;/* 3D 적용 완료된 트럭은 배지 숨김 → 모두 완료면 배지 없음 */
   if(!e||e.st=='load'){const mb=e&&e.got?(' '+(e.got/1048576).toFixed(1)+(e.tot?'/'+(e.tot/1048576).toFixed(1):'')+'MB'):'';t='⏳ '+tg+' 로딩중'+(e&&e.step&&!e.step.startsWith('다운로드')?' · '+e.step:mb);col='#ffe08a';bd='#7a6a30'}
   else if(e.st=='ok'){t='✅ '+tg+' 3D적용'+(e.mode=='sw'?' (소프트웨어 렌더)':'');col='#9ff0b8';bd='#2f7a4a'}
   else{t='❌ '+tg+' 실패: '+(e.err||'알 수 없음');col='#ffb0a0';bd='#8a3a30'}
