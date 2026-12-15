@@ -238,8 +238,31 @@ window.MDL=(function(){
  function bake(e,len){const out=[];for(let k=0;k<NDIR;k++){const c=document.createElement('canvas');c.width=SPW;c.height=SPH;const g=c.getContext('2d'),yaw=k/NDIR*Math.PI*2,s=S0*SPR*(len||LEN);if(e.mode=='three'){const cv=thRender(e,SPW,SPH,1,yaw,AZ,EL,s,SPW/2,SPH*.62);g.drawImage(cv,0,0)}else swDraw(g,e.F,{yaw,s,cx:SPW/2,cy:SPH*.62});out.push(c)}return out}
  /* ---- 로드 ---- */
  function load(n){loadK(n,['./images/car_'+n+'.glb',BASE+'car_'+n+'.glb'],{flip:!!CFG.flip[n]})}
- /* 범용 로더: 키 · 경로 목록 · {flip, len(타일 대각선 대비 길이)} — 트럭 등 차량 외 모델도 같은 파이프라인 */
- function loadK(n,P,o){o=o||{};const e=ST[n]={st:'load'};const tryF=k=>fetch(P[k]).then(r=>{if(!r.ok)throw new Error('없음');e.src=P[k];return r.arrayBuffer()}).catch(er=>{if(k+1<P.length)return tryF(k+1);throw er});tryF(0).then(async buf=>{const flip=!!o.flip;if(hasThree()){await new Promise((res,rej)=>{const ld=new THREE.GLTFLoader();if(THREE.DRACOLoader){const dl=new THREE.DRACOLoader();dl.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');ld.setDRACOLoader(dl)}ld.parse(buf,'',g=>{const z=thNorm(g.scene,flip);e.obj=z.obj;e.H=z.H;e.mode='three';res()},rej)})}else{const t=await parseGLB(buf),z=normTris(t,flip);e.full=prep(z.tris);e.F=prep(decimate(z.tris,46));e.H=z.H;e.mode='sw'}e.spr=bake(e,o.len);e.st='ok'}).catch(err=>{e.st='none';e.err=String(err&&err.message||err);try{console.info('[MDL] '+n+' 모델 없음/실패 → 기존 그래픽 폴백:',e.err)}catch(_){}})}
+ /* 범용 로더: 키 · 경로 목록 · {flip, len(타일 대각선 대비 길이), matFix(금속감 보정)} — 트럭 등 차량 외 모델도 같은 파이프라인
+    상태 e.st: load(로딩) · ok(3D 적용) · none(실패) · e.step: 현재 단계 · e.err: 실제 실패 원인 */
+ const DRACO_PATHS=['https://unpkg.com/three@0.128.0/examples/js/libs/draco/gltf/','https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/gltf/','https://www.gstatic.com/draco/versioned/decoders/1.5.6/'];
+ const THREE_CDN=[['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js','https://unpkg.com/three@0.128.0/build/three.min.js','https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js'],['https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js','https://unpkg.com/three@0.128.0/examples/js/loaders/GLTFLoader.js'],['https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js','https://unpkg.com/three@0.128.0/examples/js/loaders/DRACOLoader.js']];
+ const emsg=er=>{const m=er&&(er.message||er.type||(er.target&&er.target.src&&('로드 실패 '+er.target.src)))||String(er);return String(m).slice(0,160)};
+ const hostOf=u=>{try{return new URL(u).host}catch(_){return u}};
+ function loadScript(u){return new Promise((res,rej)=>{const sc=document.createElement('script');sc.src=u;sc.async=false;sc.onload=()=>res(u);sc.onerror=()=>rej(new Error('스크립트 차단/실패 '+hostOf(u)));document.head.appendChild(sc)})}
+ let ensP=null;
+ function ensureThree(){if(hasThree()&&THREE.DRACOLoader)return Promise.resolve(true);if(ensP)return ensP;const ok=[()=>!!window.THREE,()=>!!(window.THREE&&THREE.GLTFLoader),()=>!!(window.THREE&&THREE.DRACOLoader)];
+  ensP=(async()=>{for(let n=0;n<3;n++){if(ok[n]())continue;for(const u of THREE_CDN[n]){try{await loadScript(u)}catch(_){}if(ok[n]())break}}return hasThree()})();return ensP}
+ function matFix(root){root.traverse(o=>{if(!o.isMesh)return;const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{if(!m)return;if(m.metalness!=null&&m.metalness>.15)m.metalness=.15;if(m.roughness!=null&&m.roughness<.7)m.roughness=.7;if(m.transmission)m.transmission=0;if(m.envMap)m.envMap=null;m.needsUpdate=true})})}
+ /* Three.js 파싱: Draco 디코더 경로를 차례로 시도 → 모두 실패하면 Draco 없이 일반 GLTFLoader로 재시도 (각 단계 25초 제한) */
+ function thParse(buf,e){return new Promise((res,rej)=>{const errs=[],DP=THREE.DRACOLoader?DRACO_PATHS:[];
+  const tryD=k=>{let done=0,dl=null;const ld=new THREE.GLTFLoader();if(k<DP.length){dl=new THREE.DRACOLoader();dl.setDecoderPath(DP[k]);ld.setDRACOLoader(dl);e.step='Draco 디코딩 ('+hostOf(DP[k])+')'}else e.step='일반 GLTFLoader 재시도';
+   const fail=er=>{if(done)return;done=1;try{dl&&dl.dispose()}catch(_){}errs.push((k<DP.length?'Draco@'+hostOf(DP[k]):'GLTF(Draco 없음)')+': '+emsg(er));if(k<DP.length)tryD(k+1);else rej(new Error(errs.join(' | ')))};
+   const to=setTimeout(()=>fail(new Error('시간 초과(25초)')),25000);
+   try{ld.parse(buf.slice(0),'',g=>{if(done)return;done=1;clearTimeout(to);try{dl&&dl.dispose()}catch(_){}res(g)},er=>{clearTimeout(to);fail(er)})}catch(er){clearTimeout(to);fail(er)}};tryD(0)})}
+ async function fetchBuf(P,e){let last=null;for(const u of P){try{e.step='다운로드 '+u;const r=await fetch(u);if(!r.ok){last=new Error('HTTP '+r.status+(r.status==404?' 파일없음':'')+' ('+u+')');continue}e.src=u;const tot=+r.headers.get('content-length')||0;e.tot=tot;
+   if(r.body&&r.body.getReader){const rd=r.body.getReader(),ch=[];let got=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);got+=value.length;e.got=got}const out=new Uint8Array(got);let o2=0;ch.forEach(c=>{out.set(c,o2);o2+=c.length});return out.buffer}
+   return await r.arrayBuffer()}catch(er){last=new Error('네트워크 오류: '+emsg(er)+' ('+u+')')}}throw last||new Error('경로 없음')}
+ function loadK(n,P,o){o=o||{};const e=ST[n]={st:'load',step:'대기',t0:Date.now()};
+  (async()=>{const buf=await fetchBuf(P,e);const flip=!!o.flip;e.step='Three.js 준비';if(!hasThree())await ensureThree();
+   if(hasThree()){const g=await thParse(buf,e);if(o.matFix)matFix(g.scene);const z=thNorm(g.scene,flip);e.obj=z.obj;e.H=z.H;e.mode='three'}
+   else{e.step='자체 파서';let t;try{t=await parseGLB(buf)}catch(er){throw new Error('Three.js 로드 실패(CDN 차단) · '+emsg(er))}const z=normTris(t,flip);e.full=prep(z.tris);e.F=prep(decimate(z.tris,46));e.H=z.H;e.mode='sw'}
+   e.step='스프라이트 굽기';e.spr=bake(e,o.len);e.st='ok';e.step='완료'})().catch(err=>{e.st='none';e.err=emsg(err);try{console.warn('[MDL] '+n+' 로드 실패 → 기존 그래픽 폴백:',e.err)}catch(_){}})}
  function getK(n,P,o){const e=ST[n];if(!e){loadK(n,P,o);return null}return e.st=='ok'?e:null}
  function get(n){const e=ST[n];if(!e){load(n);return null}return e.st=='ok'?e:null}
  /* 지도: 진행 각도(타일 좌표 벡터 di,dj)에 맞는 스프라이트 → 화면 (WP 기준 앵커) */
@@ -248,7 +271,7 @@ window.MDL=(function(){
  function drawYaw(ctx,e,sx,sy,yaw,z,sc){let k=Math.round(yaw/(Math.PI*2)*NDIR);k=((k%NDIR)+NDIR)%NDIR;const sp=e.spr[k],w=SPW/SPR*z*(sc||1),h=SPH/SPR*z*(sc||1);ctx.drawImage(sp,sx-w/2,sy-h*.62,w,h)}
  /* 쇼룸: 실시간 렌더 (yaw·pitch·배율) */
  function drawShow(g,e,w,h,dpr,yaw,el,s,cx,cy){if(e.mode=='three'){const cv=thRender(e,w,h,dpr,yaw,AZ,el,s,cx,cy);g.drawImage(cv,0,0,w,h)}else swDraw(g,e.F,{yaw,az:AZ,el,s,cx,cy})}
- return{get,getK,drawMap,drawYaw,drawShow,CFG,ST,LEN,hasThree,parseGLB}
+ return{get,getK,drawMap,drawYaw,drawShow,CFG,ST,LEN,hasThree,parseGLB,ensureThree,DRACO_PATHS}
 })();
 </script>
 <script>
@@ -1151,14 +1174,14 @@ function mwLook(fi,fj,mb,h0,hi,dsg){const z=cam.z,e=mb.e,up=p=>[p[0],p[1]-e];x.l
    scale: 크기 배율 · rotOffsetY: 정면 축 보정(라디안, Math.PI = 180° 뒤집기, Math.PI/2 = 90°) · offsetY: 화면 위쪽으로 띄우는 픽셀(줌 1 기준)
    파일이 없거나 로드 실패 시 자동으로 기존 코드 트럭 그래픽으로 폴백 */
 const TRUCK_GLB_CONFIG = {
-  truck_1: { scale: 1.0, rotOffsetY: 0, offsetY: 0 },
-  truck_2: { scale: 1.0, rotOffsetY: 0, offsetY: 0 },
-  truck_3: { scale: 1.0, rotOffsetY: 0, offsetY: 0 }
+  truck_1: { scale: 1.35, rotOffsetY: 0, offsetY: 0 },
+  truck_2: { scale: 1.35, rotOffsetY: 0, offsetY: 0 },
+  truck_3: { scale: 1.35, rotOffsetY: 0, offsetY: 0 }
 };
 const TRUCK_GLB_LEN={truck_1:.6,truck_2:.86,truck_3:.62};/* 정규화 길이(타일 대각선 비율) — 차폭이 차선 안에 들도록 */
-function truckPreload(){if(window.MDL)Object.keys(TRUCK_GLB_CONFIG).forEach(k=>MDL.getK(k,['./images/'+k+'.glb'],{len:TRUCK_GLB_LEN[k]}))}
+function truckPreload(){if(window.MDL)Object.keys(TRUCK_GLB_CONFIG).forEach(k=>MDL.getK(k,['./images/'+k+'.glb'],{len:TRUCK_GLB_LEN[k],matFix:1}))}
 /* h: 차량 상태 객체(진행 방향 보간 저장) · dx,dy: 타일 좌표 진행 벡터 → 앞머리가 진행 방향, 코너는 부드럽게 회전 */
-function gtruck(key,h,fi,fj,dx,dy){if(!window.MDL)return 0;let e=null;try{e=MDL.getK(key,['./images/'+key+'.glb'],{len:TRUCK_GLB_LEN[key]})}catch(_){e=null}if(!e||!e.spr)return 0;const c=TRUCK_GLB_CONFIG[key]||{},z=cam.z,now=performance.now()/1000;
+function gtruck(key,h,fi,fj,dx,dy){if(!window.MDL)return 0;let e=null;try{e=MDL.getK(key,['./images/'+key+'.glb'],{len:TRUCK_GLB_LEN[key],matFix:1})}catch(_){e=null}if(!e||!e.spr)return 0;const c=TRUCK_GLB_CONFIG[key]||{},z=cam.z,now=performance.now()/1000;
  let yaw=(dx||dy)?Math.atan2(dx,dy):(h&&h._gy!=null?h._gy:0);
  if(h){if(h._gy==null||now-(h._gt||0)>.8)h._gy=yaw;else{const d=Math.atan2(Math.sin(yaw-h._gy),Math.cos(yaw-h._gy));h._gy+=d*Math.min(1,(now-h._gt)*10)}h._gt=now;yaw=h._gy}
  const sc=c.scale||1,q=WP(fi,fj,0);if(window.SPRITE&&SPRITE.contact)SPRITE.contact(x,q[0],q[1]+1*z,27*z*sc*(TRUCK_GLB_LEN[key]/.6),11*z*sc,.45);
@@ -2277,7 +2300,7 @@ function hud(tm){G.btns=[];G.obR=[];G.rptR=null;G.cardR=null;nmHide();if(!G.lab)
  if(G.tool&&(G.pc||(G.tool=='move'&&G.mv&&G.mvP)))placePanel();else if(G.tool&&G.tool!='road'){const k=G.tool;let t2;if(k=='bridge')t2=G.brA?'🌉 '+BT[G.brA.k].n+' → 연결할 건물을 누르세요 ('+fmtC(200)+'+칸당 '+fmtC(120)+', 14칸 이내)':'🌉 출발 공정을 누르세요 · 다음 단계와 연결 ('+FLOWTXT+')';else if(k=='move')t2=G.mv?(G.mvP?'↔ 위치 선택됨 · 건물 위 [✔ 이동 확인]을 눌러 확정하세요':'↔ '+BT[G.mv.k].n+' → 초록색 칸 중 옮길 곳을 누르세요 (이동비 '+fmtC(mvFee(G.mv))+')'):'↔ 옮길 건물(회장님 저택 포함)이나 컨베이어를 누르세요';else if(k=='del')t2='🗑 철거할 건물·도로·컨베이어를 누르세요 (건물 70% · 도로·컨베이어 50% 환급)';else if(k=='road')t2=G.rdP?'🛣 가상 도로 편집 중 · [도로 건설 확정]을 눌러야 건설돼요':G.rdA?'🛣 시작: '+rdNameP(G.rdA)+' · 지도를 끌어 이동 → 끝 지점 탭 → [끝 지점 확인]':'🛣 도로: 시작 지점 탭 → [시작 지점 확인] · 지도는 끌어서 이동 (칸당 '+fmtC(roadC())+')';else t2='🏗 '+(SUP.includes(k)?(G.supG?GNAME[G.supG]+' ':'계통 선택 · ')+TIERN[+k[3]]:BT[k].n)+' 건설 ('+fmtC(buildCost(k))+') · '+(k=='port'?'바다에 붙은 부두 칸':SUP.includes(k)?'산업단지(-35%) 또는 일반 부지':k=='dealer'?'일반 부지 · 도시 가까울수록 판매↑':'일반 부지(초록 칸)')+'을 누르세요';
   x.font='700 13px Pretendard,"Noto Sans KR",sans-serif';const pw=Math.min(W-mmw-170,x.measureText(t2).width+112),px=Math.max(84,Math.min(W-mmw-70-pw,W/2-pw/2)),py=H-56;RR(px,py,pw,36,8,'rgba(20,23,28,.95)','#F59E0B');TXF(t2,px+16,py+23,'#ffe3a0',13,'left',pw-104);btn(px+pw-86,py+4,80,28,'✕ 취소',()=>{G.tool=null;G.mv=null;G.brA=null},{al:'c',sz:12,id:'cancel'});if(k=='move'&&G.mv&&G.mv.k=='mansion')btn(px+pw-172,py+4,82,28,'🏛 차고',()=>{G.tool=null;G.mv=null;G.garU=1},{al:'c',sz:12})}
  if(G.sel&&!G.tool&&!G.menu){if(G.sel.bc)bcCard(G.sel,tm);else cardUI(G.sel,tm)}if(G.fin)finPop();
- if(G.lab)labUI(tm);if(G.car)carUI(tm);if(G.tm)tmenu();if(G.crO&&!G.tm&&!G.tr)crUI(tm);if(G.milO&&!G.crO&&!G.tm&&!G.tr&&!G.lab)milUI(tm);if(G.rep)repModal();protoApply();misCard(tm);
+ if(G.lab)labUI(tm);if(G.car)carUI(tm);if(G.tm)tmenu();if(G.crO&&!G.tm&&!G.tr)crUI(tm);if(G.milO&&!G.crO&&!G.tm&&!G.tr&&!G.lab)milUI(tm);if(G.rep)repModal();protoApply();misCard(tm);truckBadge();
  mvConfirmUI();pcConfirmUI();if(G.selV&&!G.tool)vehUI();else if(G.selBr&&!G.tool)brUI();else if(G.selRd&&!G.tool)rdUI();else if(G.selM&&!G.tool)mUI();if(G.dfSel&&!G.tool&&!G.milO)dfUI(tm);if(G.ordSel)ordUI();if(G.prodV)prodPanel();rdPanel();supPanel();if(G.inv)invUI();if(G.garU)garUI();if(G.map)mapUI();if(G.spd>2&&!G.lab&&!G.car){RR(W/2-70,H-30,140,20,4,'rgba(120,10,10,.9)','#ff5a5a');TX('🛠 운영자 배속 x'+G.spd,W/2,H-16,'#fff',11,'center')}if(PAUSE&&!G.lab&&!G.car){RR(W/2-64,TKH+50,128,22,11,'rgba(10,12,16,.88)','#F59E0B');TX('⏸ 일시정지 중',W/2,TKH+65,'#ffd27a',12,'center','800')}if(G.sysM)sysMenu();if(!G.lab&&!G.car)mwUI(tm);{const n2=nowS(),dt2=Math.min(.05,n2-(G.cfT||n2));G.cfT=n2;confetti(dt2)}if(G.gpan)gradePanel(tm);if(G.eqPop&&!G.tut&&!G.tut2&&!G.lab&&!G.car&&!G.rpt)eqPopUI();gradeFX();tutOverlay(tm);tut2Overlay(tm);tutSkip(tm);if(QB&&QB.on)qbUI(tm);drawTip(tm);tpopDraw()}
 /* ======================= 경제 v2: 3대 공정 재료(1~10등급 × ★0~★2) · 머지 합성 · 분해 → 💰골드 환급 · 재료 출도 · 완성차 도감 20종 ======================= */
 const MTY=[['press','🔩','금속','#7fb8ff'],['paint','🎨','페인트','#ff7ad9'],['asm','🛋️','내장재','#ffd24a']],MNM={press:'금속',paint:'페인트',asm:'내장재'},MTI={press:'🔩',paint:'🎨',asm:'🛋️'},MTC={press:'#7fb8ff',paint:'#ff7ad9',asm:'#ffd24a'};
@@ -2766,6 +2789,13 @@ const MIS2=[...ONB,
  ['회사 승급: '+GRDN[4],gr,4,[0,0]]];
 const misCur=()=>MIS2[G.mq||0];
 function misClaim(){const m=misCur();if(!m||m[1]()<m[2])return;const[mo,mt]=m[3];G.money+=mo;G.mat=Math.min(999,(G.mat||0)+mt);G.mq=(G.mq||0)+1;tip('🎯 미션 완료!'+(mo?' +'+won(mo):'')+(mt?' · 🧩+'+mt:''),W/2,110);burst(150,70,40);save()}
+/* 🔎 3D 트럭 로드 상태 배지 (미션 카드 아래 · 실시간) */
+function truckBadge(){if(G.st!=1||G.lab||G.car||G.tm||G.crO||G.milO||G.glob||G.ordSel||!window.MDL)return;truckPreload();const a=6;let b=TKH+48+(G.tut?0:40);
+ Object.keys(TRUCK_GLB_CONFIG).forEach((k,n)=>{const e=MDL.ST[k],tg='T'+(n+1);let t,col,bd;
+  if(!e||e.st=='load'){const mb=e&&e.got?(' '+(e.got/1048576).toFixed(1)+(e.tot?'/'+(e.tot/1048576).toFixed(1):'')+'MB'):'';t='⏳ '+tg+' 로딩중'+(e&&e.step&&!e.step.startsWith('다운로드')?' · '+e.step:mb);col='#ffe08a';bd='#7a6a30'}
+  else if(e.st=='ok'){t='✅ '+tg+' 3D적용'+(e.mode=='sw'?' (소프트웨어 렌더)':'');col='#9ff0b8';bd='#2f7a4a'}
+  else{t='❌ '+tg+' 실패: '+(e.err||'알 수 없음');col='#ffb0a0';bd='#8a3a30'}
+  x.font='700 10.5px Pretendard,"Noto Sans KR",sans-serif';const w=Math.min(W-12,Math.max(96,x.measureText(t).width+16)),h=18;RR(a,b,w,h,9,'rgba(12,15,20,.86)',bd);TXF(t,a+8,b+13,col,10.5,'left',w-14);b+=h+3})}
 function misCard(tm){if(G.tut||G.st!=1||G.lab||G.car||G.tm||G.crO||G.milO||G.glob||G.ordSel)return;const m=misCur(),w=Math.min(250,W*.3),a=6,b=TKH+48,h=34;
  if(!m){RR(a,b,w,h,8,'rgba(14,17,21,.85)','#ffd24a');TXF('🌏 모든 미션 완료 · '+GRDN[gr()],a+12,b+25,'#ffe27a',13,'left',w-20);G.btns.push({x:a,y:b,w,h,f:()=>{G.gpan=1},id:'mis'});return}
  const v=Math.min(m[1](),m[2]),done=v>=m[2],isG=m[0].startsWith('회사 승급');RR(a,b,w,h,8,'rgba(14,17,21,.86)',done?'#7fe39b':'#3A424E');
